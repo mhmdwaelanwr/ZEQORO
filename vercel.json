@@ -1,0 +1,6 @@
+{
+  "framework": "fastapi",
+  "git": {
+    "deploymentEnabled": false
+  }
+}
