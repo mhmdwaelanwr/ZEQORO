@@ -16,6 +16,7 @@ from typing import Literal
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, exists, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 import app as core
@@ -176,9 +177,20 @@ def password_matches(password: str, encoded: str | None) -> bool:
         return False
 
 
+def host_owner_query():
+    return select(Member).join(Organization).where(
+        Organization.slug == os.getenv("TEAM_ORG_SLUG", "zeqoro-team").strip().lower(),
+        Member.role == "owner", Member.active.is_(True),
+    )
+
+
+def is_host_owner(member):
+    return member.role == "owner" and member.organization.slug == os.getenv("TEAM_ORG_SLUG", "zeqoro-team").strip().lower()
+
+
 def _identity(db: Session, request: Request) -> Member | None:
     if request.session.get("admin"):
-        return db.scalar(select(Member).where(Member.role == "owner", Member.active.is_(True)))
+        return db.scalar(host_owner_query())
     member_id = request.session.get("team_member")
     if not isinstance(member_id, int):
         return None
@@ -240,7 +252,7 @@ def _bookings_for_member(db: Session, member: Member, start: datetime, end: date
     if ignore_booking_id is not None:
         query = query.where(core.Booking.id != ignore_booking_id)
     results = list(db.scalars(query).all())
-    if member.role == "owner":
+    if is_host_owner(member):
         # Legacy single-host bookings count against the original owner's capacity.
         results.extend(db.scalars(select(core.Booking).where(core.Booking.status == "confirmed", core.Booking.start_utc <= end,
                   core.Booking.end_utc >= start, ~exists(select(TeamBooking.booking_id).where(TeamBooking.booking_id == core.Booking.id)))).all())
@@ -279,7 +291,7 @@ def team_slots(db: Session, event: core.EventType, members: list[Member], day: d
     for member in members:
         hours = db.scalar(select(MemberHours).where(MemberHours.member_id == member.id, MemberHours.weekday == day.weekday()))
         blocked = db.scalar(select(MemberDayOff.id).where(MemberDayOff.member_id == member.id, MemberDayOff.day == day.isoformat())) is not None
-        if member.role == "owner":
+        if is_host_owner(member):
             blocked = blocked or db.scalar(select(core.BlockedDate.id).where(core.BlockedDate.day == day.isoformat())) is not None
         current = _bookings_for_member(db, member, low, high, ignore_booking_id=ignore_booking_id)
         # Strict round robin skips unconnected members; collective requires all.
@@ -354,6 +366,48 @@ def _render_booking(request: Request, db: Session, event: core.EventType, member
 
 def install(web: FastAPI) -> None:
     """Register team endpoints after existing application endpoints are defined."""
+    @web.get("/team/register", response_class=HTMLResponse)
+    def registration(request: Request):
+        request.session.setdefault("signup_csrf", secrets.token_urlsafe(32))
+        return core.page(request, "team_register.html", token=request.session["signup_csrf"])
+
+    @web.post("/team/register")
+    def register(request: Request, token: str = Form(...), name: str = Form(...),
+                 workspace: str = Form(...), email: str = Form(...), password: str = Form(...)):
+        from email_validator import EmailNotValidError, validate_email
+        core.throttle(request, "team_signup", limit=6, window=3600)
+        if not token or not hmac.compare_digest(token.encode(), request.session.get("signup_csrf", "").encode()):
+            raise HTTPException(403, "Invalid registration token")
+        slug = valid_slug(workspace.strip().lower(), 55)
+        name = name.strip()
+        if not 2 <= len(name) <= 160 or not 12 <= len(password) <= 256:
+            raise HTTPException(400, "Check your name and password length")
+        try:
+            email = validate_email(email, check_deliverability=False).normalized.lower()
+        except EmailNotValidError as exc:
+            raise HTTPException(400, "Invalid email address") from exc
+        with core.SessionLocal() as db:
+            org = Organization(slug=slug, name=name + "'s workspace" if len(name) < 145 else name)
+            try:
+                db.add(org)
+                db.flush()
+                member = Member(organization_id=org.id, slug=slug, name=name, email=email,
+                                role="owner", password_hash=password_hash(password))
+                db.add(member)
+                db.flush()
+                _default_hours(db, member.id)
+                event = core.EventType(slug=f"p-{slug}-intro", title="Intro meeting", duration_min=30)
+                db.add(event)
+                db.flush()
+                db.add(PersonalEvent(member_id=member.id, event_type_id=event.id))
+                db.commit()
+            except IntegrityError as exc:
+                db.rollback()
+                raise HTTPException(409, "This workspace or booking address is already taken") from exc
+            request.session.clear()
+            request.session.update(team_member=member.id, team_csrf=secrets.token_urlsafe(32))
+        return RedirectResponse("/team", 303)
+
     @web.get("/team/login", response_class=HTMLResponse)
     def login(request: Request):
         if request.session.get("admin") or request.session.get("team_member"):
@@ -361,10 +415,14 @@ def install(web: FastAPI) -> None:
         return core.page(request, "team_login.html", error="")
 
     @web.post("/team/login")
-    def login_post(request: Request, email: str = Form(...), password: str = Form(...)):
+    def login_post(request: Request, email: str = Form(...), password: str = Form(...), workspace: str = Form("")):
         core.throttle(request, "team_login", limit=8, window=900)
         with core.SessionLocal() as db:
-            member = db.scalar(select(Member).where(Member.email == email.strip().lower(), Member.active.is_(True)))
+            query = select(Member).join(Organization).where(Member.email == email.strip().lower(), Member.active.is_(True))
+            if workspace.strip():
+                query = query.where(Organization.slug == workspace.strip().lower())
+            matches = db.scalars(query.limit(2)).all()
+            member = matches[0] if len(matches) == 1 else None
             if member and password_matches(password, member.password_hash):
                 request.session.clear()
                 request.session["team_member"] = member.id

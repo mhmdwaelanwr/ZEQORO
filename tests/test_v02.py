@@ -15,7 +15,7 @@ def admin_session(client):
 
 def test_reschedule_keeps_private_token_and_frees_original_slot(setup):
     client, _ = setup
-    first_slot, first_day = first_bookable_slot(client)
+    first_slot, first_day = first_bookable_slot(client, days_ahead=1)
     created = client.post('/book/sponsor-meeting', data={'guest_name': 'Alice Example', 'guest_email': 'alice@example.com', 'start': first_slot}, follow_redirects=False)
     assert created.status_code == 303
     token = created.headers['location'].split('/')[-1]
@@ -35,7 +35,7 @@ def test_reschedule_keeps_private_token_and_frees_original_slot(setup):
 
 def test_reschedule_rejects_conflicting_or_cancelled_booking(setup):
     client, _ = setup
-    first_slot, first_day = first_bookable_slot(client)
+    first_slot, first_day = first_bookable_slot(client, days_ahead=1)
     slot_list = client.get('/api/slots/sponsor-meeting', params={'day': first_day}).json()['slots']
     next_slot = next(s['start'] for s in slot_list if datetime.fromisoformat(s['start']) - datetime.fromisoformat(first_slot) >= timedelta(minutes=60))
     first = client.post('/book/sponsor-meeting', data={'guest_name': 'Alice', 'guest_email': 'alice@example.com', 'start': first_slot}, follow_redirects=False)

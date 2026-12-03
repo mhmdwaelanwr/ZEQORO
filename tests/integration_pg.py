@@ -52,3 +52,28 @@ with TestClient(app) as client:
     assert not failed, failed
     assert acquired.is_set(), 'Postgres lock was never released'
 print('PostgreSQL locking and Redis rate-limiter integration checks passed.')
+
+# Two independent HTTP requests must not both reserve the same interval.
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+with TestClient(app) as client:
+    for offset in range(1, 14):
+        day = (datetime.now(ZoneInfo("Africa/Cairo")).date() + timedelta(days=offset)).isoformat()
+        response = client.get("/api/slots/quick-call", params={"day": day})
+        response.raise_for_status()
+        slots = response.json()["slots"]
+        if slots:
+            break
+    assert slots, "Expected an available slot on the integration database"
+    gate = threading.Barrier(2)
+    def reserve():
+        gate.wait(timeout=5)
+        return client.post("/book/quick-call", data={
+            "guest_name": "CI Guest", "guest_email": "ci@example.org", "start": slots[0]["start"],
+        }, follow_redirects=False).status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(reserve) for _ in range(2)]
+        assert sorted(job.result(timeout=15) for job in results) == [303, 409]
+print("Concurrent booking requests produced one reservation and one conflict.")
