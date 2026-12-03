@@ -121,7 +121,16 @@ def test_booking_create_google_meet_reschedule_and_cancel(setup, monkeypatch):
     assert module.sync_google_booking(booking_id) == 'synced'
     assert len(created) == 1  # Idempotency: no duplicate event.
     newer = client.get('/api/reschedule-slots/' + token, params={'day': day}).json()['slots']
-    next_slot = next(x['start'] for x in newer if x['start'] != slot)
+    alternatives = [x['start'] for x in newer if x['start'] != slot]
+    for offset in range(1, 15):
+        if alternatives:
+            break
+        future = (datetime.fromisoformat(day) + timedelta(days=offset)).date().isoformat()
+        response = client.get('/api/reschedule-slots/' + token, params={'day': future})
+        assert response.status_code == 200
+        alternatives = [x['start'] for x in response.json()['slots'] if x['start'] != slot]
+    assert alternatives, "No alternative booking slot within two weeks"
+    next_slot = alternatives[0]
     result = client.post('/reschedule/' + token, data={'start': next_slot}, follow_redirects=False)
     assert result.status_code == 303
     assert updated and updated[0][0] == first_id
