@@ -215,7 +215,14 @@ def test_team_rescheduling_preserves_assignments_and_rechecks_busy(setup):
     assert slots.status_code==200
     assert start in {slot["start"] for slot in slots.json()["slots"]}
     alternatives=[slot["start"] for slot in slots.json()["slots"] if slot["start"]!=start]
-    assert alternatives
+    for offset in range(1, 15):
+        if alternatives:
+            break
+        future = (datetime.fromisoformat(day) + timedelta(days=offset)).date().isoformat()
+        slots = client.get(f"/api/reschedule-slots/{token}", params={"day": future})
+        assert slots.status_code == 200
+        alternatives = [slot["start"] for slot in slots.json()["slots"] if slot["start"] != start]
+    assert alternatives, "No alternative team slot within two weeks"
     assert client.get(f"/reschedule/{token}").status_code==200
     changed=client.post(f"/reschedule/{token}",data={"start":alternatives[0]},follow_redirects=False)
     assert changed.status_code==303
