@@ -26,9 +26,9 @@ def setup(tmp_path, monkeypatch):
     sys.modules.pop("app", None)
 
 
-def first_bookable_slot(client):
+def first_bookable_slot(client, *, days_ahead=0):
     local_today = datetime.now(ZoneInfo("Africa/Cairo")).date()
-    for offset in range(14):
+    for offset in range(days_ahead, days_ahead + 14):
         day = (local_today + timedelta(days=offset)).isoformat()
         res = client.get("/api/slots/sponsor-meeting", params={"day": day})
         assert res.status_code == 200

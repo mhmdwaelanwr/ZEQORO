@@ -143,7 +143,8 @@ class Booking(Base):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(engine)
+    if APP_ENV != "production":
+        Base.metadata.create_all(engine)
     with SessionLocal() as db:
         # Safe for concurrent app starts on SQLite and PostgreSQL.
         db.execute(text("INSERT INTO scheduling_lock (id) VALUES (1) ON CONFLICT (id) DO NOTHING"))
@@ -204,7 +205,7 @@ async def privacy_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    if request.url.path.startswith(("/admin", "/team", "/confirmed/", "/cancel/", "/reschedule/", "/ics/")):
+    if request.url.path.startswith(("/admin", "/team", "/confirmed/", "/cancel/", "/reschedule/", "/ics/", "/api/reschedule-slots/")):
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response
@@ -227,8 +228,17 @@ def page(request: Request, name: str, **context):
 def utc_naive(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
+def legacy_events():
+    import team
+    return select(EventType).where(
+        EventType.is_active.is_(True),
+        ~exists(select(team.PersonalEvent.event_type_id).where(team.PersonalEvent.event_type_id == EventType.id)),
+        ~exists(select(team.GroupEvent.id).where(team.GroupEvent.event_type_id == EventType.id)),
+    )
+
+
 def get_event(db: Session, slug: str) -> EventType | None:
-    return db.scalar(select(EventType).where(EventType.slug == slug, EventType.is_active.is_(True)))
+    return db.scalar(legacy_events().where(EventType.slug == slug))
 
 def available_slots(db: Session, event: EventType, day: date, *, ignore_booking_id: int | None = None) -> list[dict[str, str]]:
     today = datetime.now(timezone.utc)
@@ -246,7 +256,7 @@ def available_slots(db: Session, event: EventType, day: date, *, ignore_booking_
         query = query.where(Booking.id != ignore_booking_id)
     # Legacy links belong to the original host, not every unrelated team member.
     import team
-    owner_id = db.scalar(select(team.Member.id).where(team.Member.role == "owner"))
+    owner_id = db.scalar(team.host_owner_query().with_only_columns(team.Member.id))
     if owner_id is not None:
         team_only = exists(select(team.TeamBooking.booking_id).where(team.TeamBooking.booking_id == Booking.id))
         owner_assignment = exists(select(team.BookingAssignee.id).where(team.BookingAssignee.booking_id == Booking.id, team.BookingAssignee.member_id == owner_id))
@@ -460,7 +470,7 @@ def health():
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
     with SessionLocal() as db:
-        events = db.scalars(select(EventType).where(EventType.is_active.is_(True)).order_by(EventType.duration_min)).all()
+        events = db.scalars(legacy_events().order_by(EventType.duration_min)).all()
         return page(request, "home.html", events=events)
 
 @app.get("/how-it-works", response_class=HTMLResponse)
@@ -649,7 +659,8 @@ def ics(token: str):
         fmt = lambda d: d.strftime("%Y%m%dT%H%M%SZ")
         def esc(value):
             return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
-        link = booking_google_link(db, booking.id)
+        import team_google
+        link = db.get(team_google.TeamGoogleEventLink, booking.id) or booking_google_link(db, booking.id)
         meet = link.meet_url if link and link.status == "synced" else None
         body = "\r\n".join([
             "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//ZEQORO//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",

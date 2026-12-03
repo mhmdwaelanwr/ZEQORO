@@ -76,7 +76,7 @@ def member_busy(db: Session, member: team.Member, day: date) -> list[tuple[datet
         if require_connected():
             raise HTTPException(503, "A team member has not connected Google Calendar yet.")
         # Legacy host calendar only applies to the original owner, never others.
-        return core.calendar_busy(db, day) if member.role == "owner" else []
+        return core.calendar_busy(db, day) if team.is_host_owner(member) else []
     try:
         settings = team_settings()
         if settings is None:

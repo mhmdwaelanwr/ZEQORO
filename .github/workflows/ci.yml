@@ -1,7 +1,7 @@
 name: Python CI
 on:
   push:
-    branches: [main]
+    branches: [main, release/production-v1]
   pull_request:
 jobs:
   test:
@@ -36,7 +36,24 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt pytest httpx
       - run: python -m pytest -q
+      - name: Migrate PostgreSQL and verify model parity
+        env:
+          DATABASE_URL: postgresql+psycopg://zeqoro:ci_test_password@localhost:5432/zeqoro_test
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
       - run: python tests/integration_pg.py
+      - name: Browser booking journey
+        env:
+          DATABASE_URL: sqlite:////tmp/zeqoro-browser.db
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python -m uvicorn app:app --port 8084 --no-access-log &
+          server_pid=$!
+          trap 'kill "$server_pid"' EXIT
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8084/ready
+          python tests/browser_booking.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

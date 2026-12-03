@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Create your workspace · ZEQORO{% endblock %}
+{% block content %}
+<div class="team-auth-wrap"><div class="team-auth-card">
+<h1>Create your booking page</h1>
+<form method="post" action="/team/register">
+  <input type="hidden" name="token" value="{{ token }}">
+  <label class="field-label" for="name">Your name</label>
+  <input class="text-input" id="name" name="name" autocomplete="name" minlength="2" maxlength="160" required>
+  <label class="field-label" for="workspace">Workspace address</label>
+  <input class="text-input" id="workspace" name="workspace" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="55" aria-describedby="slug-help" required>
+  <p id="slug-help">Use lowercase letters, numbers and hyphens. Your guests will see this in your booking link.</p>
+  <label class="field-label" for="email">Email address</label>
+  <input class="text-input" id="email" name="email" type="email" autocomplete="email" required>
+  <label class="field-label" for="password">Password (12 or more characters)</label>
+  <input class="text-input" id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+  <button type="submit" class="primary-btn wide">Create workspace</button>
+</form></div></div>
+{% endblock %}

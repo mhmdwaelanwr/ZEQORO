@@ -215,7 +215,14 @@ def test_team_rescheduling_preserves_assignments_and_rechecks_busy(setup):
     assert slots.status_code==200
     assert start in {slot["start"] for slot in slots.json()["slots"]}
     alternatives=[slot["start"] for slot in slots.json()["slots"] if slot["start"]!=start]
-    assert alternatives
+    for offset in range(1, 15):
+        if alternatives:
+            break
+        future = (datetime.fromisoformat(day) + timedelta(days=offset)).date().isoformat()
+        slots = client.get(f"/api/reschedule-slots/{token}", params={"day": future})
+        assert slots.status_code == 200
+        alternatives = [slot["start"] for slot in slots.json()["slots"] if slot["start"] != start]
+    assert alternatives, "No alternative team slot within two weeks"
     assert client.get(f"/reschedule/{token}").status_code==200
     changed=client.post(f"/reschedule/{token}",data={"start":alternatives[0]},follow_redirects=False)
     assert changed.status_code==303
@@ -235,3 +242,30 @@ def test_team_admin_cannot_assign_pending_member_or_outsiders(setup):
         assert pending
     assert create_group(client,csrf,"closed",[pending.id],"collective").status_code==403
     assert client.post("/team/bookings/manual",data={"token":csrf,"title":"Secret","start":"2026-11-09T10:00","duration_min":"30","member_ids":str(pending.id)},follow_redirects=False).status_code==403
+
+
+def test_team_links_use_team_scheduling_only(setup):
+    client, _ = setup
+    for slug in ("p-anwar-intro", "o-zeqoro-team-intro"):
+        assert f"/book/{slug}" not in client.get("/").text
+        assert client.get(f"/book/{slug}").status_code == 404
+        assert client.get(f"/api/slots/{slug}?day=2026-12-04").status_code == 404
+
+
+def test_self_service_workspace_lifecycle(setup):
+    client, module = setup
+    register = client.get("/team/register")
+    token = re.search(r'name="token" value="([^"]+)"', register.text).group(1)
+    fields = dict(token=token, workspace="test-studio", name="Test Studio", email="studio@example.org",
+                  password="A long registration password")
+    assert client.post("/team/register", data=fields, follow_redirects=False).status_code == 303
+    dash = client.get("/team")
+    assert "test-studio" in dash.text and "zeqoro-team-intro" not in dash.text
+    assert client.get("/admin", follow_redirects=False).status_code == 303
+    assert client.get("/u/test-studio/book/intro").status_code == 200
+    token = re.search(r'name="token" value="([^"]+)"', dash.text).group(1)
+    client.post("/team/logout", data={"token":token})
+    assert client.get("/team", follow_redirects=False).status_code == 303
+    login = client.post("/team/login", data={key:fields[key] for key in ("email","workspace","password")}, follow_redirects=False)
+    assert login.status_code == 303
+    assert "test-studio" in client.get("/team").text
